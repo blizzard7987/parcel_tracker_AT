@@ -207,7 +207,8 @@ def _forward(parcel: Parcel, update: MailUpdate, now: datetime) -> bool:
     Nothing at all for a parcel the user marked as received: the hand mark wins.
     """
     changed = False
-    if update.outgoing and not parcel.outgoing:
+    # (the direction the user chose by hand wins: ``Parcel.outgoing_manual``)
+    if update.outgoing and not parcel.outgoing and not parcel.outgoing_manual:
         parcel.outgoing = True
         # (a parcel somebody sent is no gift for anybody)
         parcel.gift = False
@@ -1686,6 +1687,22 @@ def _joined(ours: TrackingResult | None, theirs: TrackingResult | None) -> Track
     # (a carrier's long history, GLS or 17track, is never cut by this)
     changes["events"] = events[: max(MAX_EVENTS, len(theirs.events))]
     return replace(theirs, **changes)
+
+
+def kept_on_way(
+    theirs: TrackingResult, ours: TrackingResult | None, shop: TrackingResult
+) -> TrackingResult:
+    """The carrier only announced (``theirs``) a box known to be on its way: the status and
+    words of that (``shop``: the order's own result or another order's of the same box, from
+    a mail or an earlier answer of the carrier) stay, and the history lines the order had
+    (``ours``) are put together with the carrier's (``_joined``). Nothing else is kept here:
+    the day is the caller's, as for any answer."""
+    return replace(
+        theirs,
+        status=shop.status,
+        status_text=shop.status_text,
+        events=_joined(ours, theirs).events,
+    )
 
 
 def _fold(parcels: dict[str, Parcel], parcel: Parcel, order: Parcel, keep: bool = False) -> None:
