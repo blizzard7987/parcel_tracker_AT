@@ -240,6 +240,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 call.data.get("carrier", CARRIER_AUTO),
                 call.data.get("name"),
                 call.data.get("owner"),
+                call.data.get("outgoing", False),
             )
         except UnsupportedNumber as err:
             raise _err(err.reason) from err
@@ -284,6 +285,16 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             )
         except UnsupportedNumber as err:
             raise _err(err.reason) from err
+        except KeyError as err:
+            raise _err("not_tracked") from err
+        except ValueError as err:
+            raise _err(str(err)) from err
+
+    async def set_outgoing(call: ServiceCall) -> None:
+        try:
+            await _coordinator(hass).async_set_outgoing(
+                call.data["number"], call.data["outgoing"]
+            )
         except KeyError as err:
             raise _err("not_tracked") from err
         except ValueError as err:
@@ -338,6 +349,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             ),
             vol.Optional("name"): cv.string,
             vol.Optional("owner"): owner_id,
+            # (the user sent it: like a parcel a receipt of the handover created)
+            vol.Optional("outgoing", default=False): cv.boolean,
         }),
     )
     hass.services.async_register(
@@ -360,6 +373,13 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             vol.Optional("carrier", default=CARRIER_AUTO): vol.In(
                 [CARRIER_AUTO, *SELECTABLE_CARRIERS]
             ),
+        }),
+    )
+    hass.services.async_register(
+        DOMAIN, "set_outgoing", set_outgoing,
+        schema=vol.Schema({
+            vol.Required("number"): number,
+            vol.Required("outgoing"): cv.boolean,
         }),
     )
     hass.services.async_register(

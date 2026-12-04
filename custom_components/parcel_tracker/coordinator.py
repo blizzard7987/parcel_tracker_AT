@@ -47,6 +47,7 @@ from .carriers.track17 import (
 )
 from .carriers.ups import BudgetExhausted, UpsCarrier, next_month_start
 from .const import (
+    AHEAD_OF_CARRIER_SHOPS,
     AMAZON_UNRECOGNIZED_LIMIT,
     ANNOUNCE_MAX_WAIT,
     CARRIER_AUTO,
@@ -116,6 +117,7 @@ from .mail.apply import (
     cancelled_part,
     close_unconfirmed,
     fold_delivered,
+    kept_on_way,
     link_tracking,
     mark_received,
     order_of,
@@ -1677,6 +1679,9 @@ class ParcelCoordinator(DataUpdateCoordinator[dict[str, Parcel]]):
                 eta_to=result.eta_to or known.eta_to,
                 delivered_at=known.delivered_at,
             )
+        answered = result.status  # (how often to ask: what the carrier itself said)
+        if shop := self._on_way_by_shop(parcel, known, result):
+            result = kept_on_way(result, known, shop)
         if (
             result.status is ParcelStatus.OUT_FOR_DELIVERY
             and known is not None
@@ -1779,7 +1784,7 @@ class ParcelCoordinator(DataUpdateCoordinator[dict[str, Parcel]]):
         parcel.last_error = None
         parcel.error_streak = 0
         parcel.first_error_at = None
-        parcel.next_poll_at = self._next_poll(result.status, now, key)
+        parcel.next_poll_at = self._next_poll(answered, now, key)
         if old is None and result.status is ParcelStatus.DELIVERED:
             self._untold(parcel)
         elif old is None and _first_news(parcel):
@@ -1787,6 +1792,32 @@ class ParcelCoordinator(DataUpdateCoordinator[dict[str, Parcel]]):
             self._fire(parcel, ParcelStatus.UNKNOWN)
         if old is not None and old != result.status and self._news(parcel, old, took_over):
             self._fire(parcel, old)
+
+    def _on_way_by_shop(
+        self, parcel: Parcel, known: TrackingResult | None, result: TrackingResult
+    ) -> TrackingResult | None:
+        """The result that tells an order's box is on its way while the carrier's answer only
+        announces it (AHEAD_OF_CARRIER_SHOPS); None if there is none.
+
+        The order's own, else that of another order in the same box, whether a mail or an
+        earlier answer of the carrier told it ("announced" never takes it back): some
+        mails about a box name one of its orders only, and orders of one box are one row on
+        the card only while they have one status.
+        """
+        if (
+            parcel.carrier not in AHEAD_OF_CARRIER_SHOPS
+            or parcel.tracking_ref is None
+            or result.status is not ParcelStatus.PRE_TRANSIT
+        ):
+            return None
+        box = [known] + [
+            strip_enrichment(other.result)
+            for other in self.store.parcels.values()
+            if other is not parcel
+            and other.carrier == parcel.carrier
+            and other.poll_target == parcel.poll_target
+        ]
+        return next((r for r in box if r and r.status is ParcelStatus.IN_TRANSIT), None)
 
     def _next_poll(self, status: ParcelStatus, now: datetime, key: str) -> datetime | None:
         """When a carrier that answered is asked again; None if never."""
@@ -2404,7 +2435,7 @@ class ParcelCoordinator(DataUpdateCoordinator[dict[str, Parcel]]):
         return parcel
 
     async def _add_other(
-        self, number: str, name: str | None, owner: str | None = None
+        self, number: str, name: str | None, owner: str | None = None, outgoing: bool = False
     ) -> Parcel:
         """A carrier without own connection: adding it registers it at 17track first."""
         self._t17_client()
@@ -2425,7 +2456,8 @@ class ParcelCoordinator(DataUpdateCoordinator[dict[str, Parcel]]):
                 track17=True,
                 track17_carrier=code,
                 track17_next_at=now + TRACK17_FIRST_POLL,
-                gift=self.gift_mode,
+                gift=self.gift_mode and not outgoing,  # (a sent parcel is never a gift)
+                outgoing=outgoing,
             )
             if owner is not None:
                 self._give_owner(parcel, owner)
@@ -2549,14 +2581,24 @@ class ParcelCoordinator(DataUpdateCoordinator[dict[str, Parcel]]):
             self.async_set_updated_data(dict(self.store.parcels))
 
     async def async_add(
-        self, number: str, carrier: str, name: str | None, owner: str | None = None
+        self,
+        number: str,
+        carrier: str,
+        name: str | None,
+        owner: str | None = None,
+        outgoing: bool = False,
     ) -> Parcel:
+        """Add a parcel typed in. ``outgoing``: the user sent it, exactly like a parcel a
+        receipt of the handover created (see ``Parcel.outgoing``); the Geschenkmodus does
+        not make it a gift, as it does not for such a receipt. A number already tracked is
+        refused (DuplicateParcel), whatever its direction: ``set_outgoing`` turns that.
+        """
         if owner is not None:
             self._check_owner(owner)
         norm = normalize(number)
         keys = candidates(norm, self.carriers)  # raises UnsupportedNumber
         if carrier == CARRIER_OTHER:
-            return await self._add_other(norm, name, owner)
+            return await self._add_other(norm, name, owner, outgoing)
         mode = "auto" if carrier == CARRIER_AUTO else "manual"
         if carrier == CARRIER_AUTO and not keys and UpsCarrier.matches(norm) is Match.SURE:
             carrier = "ups"  # mail-only until UPS API credentials are configured
@@ -2576,7 +2618,8 @@ class ParcelCoordinator(DataUpdateCoordinator[dict[str, Parcel]]):
             name_manual=given is not None,  # typed in: shown with "Namen ausblenden" too
             added_at=now,
             last_change_at=now,
-            gift=self.gift_mode,
+            gift=self.gift_mode and not outgoing,  # (a sent parcel is never a gift)
+            outgoing=outgoing,
         )
         if owner is not None:
             self._give_owner(parcel, owner)
@@ -2722,6 +2765,46 @@ class ParcelCoordinator(DataUpdateCoordinator[dict[str, Parcel]]):
                 # (a parcel nobody told anything about yet had no status: "unknown")
                 self._fire(parcel, old or ParcelStatus.UNKNOWN)
             self._settle_orders(now)
+            await self.store.async_save()
+            self.async_set_updated_data(dict(self.store.parcels))
+
+    async def async_set_outgoing(self, number: str, outgoing: bool) -> None:
+        """Turn the direction of a parcel by hand ("Als versendet markieren" / "Als erwartet
+        markieren"): sent by the user (``outgoing``) or coming to them.
+
+        KeyError for a number that is not tracked, ValueError "outgoing_order" for a shop
+        order (an order comes to the user; its box may have a carrier's number, but the
+        entry stays an order), and "gift_outgoing" for a gift made a sent parcel. The choice
+        is stored as the user's (``Parcel.outgoing_manual``): no mail turns it back.
+
+        Switching tells nothing: no status event, no push, no line in the history. The
+        sensors, counters and the calendar follow from the stored flag. What was told
+        before stays told: a parcel that already arrived (delivered or ready for pickup)
+        made a sent one has its arrival told (``arrival_told``), so the carrier's next step
+        pushes no arrival; a delivered parcel in either direction counts as announced
+        (``delivery_announced``), so no order that takes it in later pushes its delivery.
+        """
+        async with self._lock:  # not while a refresh or a mail works on the parcels
+            parcel = self.store.parcels[normalize(number)]  # KeyError: not tracked
+            if parcel.carrier in SHOP_CARRIERS:
+                raise ValueError("outgoing_order")
+            if outgoing and parcel.gift:
+                raise ValueError("gift_outgoing")
+            if parcel.outgoing == outgoing:
+                if not parcel.outgoing_manual:  # same direction: only pin it as the user's
+                    parcel.outgoing_manual = True
+                    await self.store.async_save()
+                return
+            parcel.outgoing = outgoing
+            parcel.outgoing_manual = True
+            # (a push still held back, e.g. right after a start, was for the old direction)
+            parcel.unannounced_from = None
+            status = parcel.status
+            if outgoing and status in (ParcelStatus.DELIVERED, ParcelStatus.AWAITING_PICKUP):
+                parcel.arrival_told = True
+            if status is ParcelStatus.DELIVERED:
+                parcel.delivery_announced = True
+                self._untold_delivery.discard(parcel.number)
             await self.store.async_save()
             self.async_set_updated_data(dict(self.store.parcels))
 

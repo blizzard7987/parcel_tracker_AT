@@ -26,8 +26,9 @@ Die Karte ist deutsch, unabhängig von der Sprache, die in Home Assistant einges
 1. Auf den Plus-Knopf oben rechts tippen („Sendung hinzufügen“). Die Eingabe klappt auf.
 2. Sendungsnummer eintragen.
 3. Carrier wählen: „Automatisch“, DHL, DPD, GLS, Hermes oder UPS. Mit 17track-Key und freiem Kontingent steht dort auch „Andere (über 17track)“.
-4. Auf Wunsch einen Namen eintragen, z. B. „Druckerpatronen“.
-5. „Hinzufügen“ antippen.
+4. Bei **Richtung** „Erwarte ich“ (Standard) lassen oder „Habe ich verschickt“ wählen, wenn du das Paket selbst verschickt hast. Es steht dann wie ein Paket aus einem Einlieferungsbeleg als [versendet](mail-import.md#versendete-pakete-einlieferungsbelege) in der Liste, egal bei welchem Paketdienst.
+5. Auf Wunsch einen Namen eintragen, z. B. „Druckerpatronen“.
+6. „Hinzufügen“ antippen.
 
 Nach dem Hinzufügen klappt die Eingabe wieder zu. Bei einem Fehler bleibt sie offen und zeigt die Meldung. Ein weiterer Klick auf den Knopf (dann ein ×) oder ++esc++ schließt sie.
 
@@ -57,7 +58,7 @@ Oben rechts stehen bis zu drei Schilder, gelesen aus `sensor.pakete_heute`:
 - Wird ein Paket zugestellt, wechselt es von „heute“ zu „zugestellt“. Die Karte zeigt dann z. B. nur „1 zugestellt“.
 - Steht kein Schild da, bleibt die Kopfzeile ohne Lücke: nur Titel und Plus-Knopf. Bis v0.3.45 stand dort immer mindestens ein Schild mit 0.
 - Eine Bestellung, die ohne Zustellmail abgeschlossen wurde, zählt dabei nicht mit. In der Liste steht bei ihr „Abgeschlossen (ohne Zustellbestätigung)“ statt „Zugestellt …“.
-- Ein versendetes Paket (Einlieferungsbeleg, siehe [E-Mail-Import](mail-import.md#versendete-pakete-einlieferungsbelege)) zählt in keinem dieser Schilder. Es steht in der normalen Liste mit dem Schild „Versendet“, ohne Knopf „Erhalten“, ohne Code, Geschenkbox, Abholort und Zoll.
+- Ein versendetes Paket (Einlieferungsbeleg oder von Hand als versendet markiert, siehe [E-Mail-Import](mail-import.md#versendete-pakete-einlieferungsbelege)) zählt in keinem dieser Schilder. Es steht in der normalen Liste mit dem Schild „Versendet“, ohne Knopf „Erhalten“, ohne Code, Geschenkbox, Abholort und Zoll.
 - Die Erklärung steht auch als Tooltip auf jedem Schild.
 - Auf schmalen Karten rutschen die Schilder gemeinsam unter den Titel, der Plus-Knopf bleibt rechts.
 
@@ -114,10 +115,13 @@ Aufgeklappt siehst du:
 **Geschenk**
 :   Kennzeichnet das Paket als Geschenk. Fehlt bei einem Geschenk und einem versendeten Paket. Siehe [Geschenkmodus](#geschenkmodus).
 
+**Als versendet markieren / Als erwartet markieren**
+:   Dreht die Richtung des Pakets um: „Als versendet markieren“ macht ein erwartetes Paket zu einem, das du verschickt hast, „Als erwartet markieren“ macht es wieder zu einem, das zu dir kommt. Ein Tipp, ohne Rückfrage; der andere Knopf nimmt es zurück. Dabei kommt keine Meldung und kein neuer Eintrag im Verlauf, Schilder, Zählsensoren und Kalender richten sich sofort nach der neuen Richtung. Was du so festlegst, ändert keine spätere Mail mehr, auch kein Einlieferungsbeleg. Fehlt bei Bestellungen (Amazon, eBay, AliExpress, Eventim) und Geschenken. Siehe [Versendete Pakete](mail-import.md#versendete-pakete-einlieferungsbelege).
+
 **Löschen**
 :   Entfernt das Paket, mit Rückfrage „Wirklich löschen?“.
 
-Die beiden Links stehen als Symbole hinter den Nummern, die Knöpfe darunter in einer Zeile: „Erhalten“, „Umbenennen“, „Geschenk“ und „Löschen“. Auf schmalen Karten bricht die Zeile um.
+Die beiden Links stehen als Symbole hinter den Nummern, die Knöpfe darunter in einer Zeile: „Erhalten“, „Umbenennen“, „Geschenk“, „Als versendet markieren“ (bzw. „Als erwartet markieren“) und „Löschen“. Auf schmalen Karten bricht die Zeile um.
 
 ### Erhalten
 
@@ -248,6 +252,7 @@ Legt fest, wann die Karte überhaupt auf dem Dashboard steht – z. B. auf der S
 | `active` | solange ein Paket noch nicht zugestellt ist (`sensor.pakete_unterwegs` größer 0) |
 | `today` | wenn heute sicher etwas kommt oder heute schon etwas zugestellt wurde |
 | `today_possible` | wie `today`, zusätzlich wenn ein Paket heute möglich ist (Lieferspanne schließt heute ein) |
+| `soon` | wenn ein Paket heute, morgen oder übermorgen kommen kann, ohne bekannten Liefertag unterwegs ist, in Zustellung oder abholbereit ist (auch mit späterem Termin) oder heute zugestellt wurde (seit v0.3.70) |
 
 Fehlt die Option oder steht dort ein anderer Wert (Groß- und Kleinschreibung ist egal), gilt `always`.
 
@@ -272,6 +277,13 @@ Fehlt die Option oder steht dort ein anderer Wert (Groß- und Kleinschreibung is
     show: today_possible
     ```
 
+=== "soon"
+
+    ```yaml
+    type: custom:parcel-tracker-card
+    show: soon
+    ```
+
 === "always"
 
     ```yaml
@@ -284,7 +296,34 @@ Gut zu wissen:
 - Eine ausgeblendete Karte hinterlässt keine Lücke, weder in der Mauerwerk- noch in der Abschnitte-Ansicht.
 - Im Bearbeitungsmodus des Dashboards und in der Vorschau des Karten-Editors bleibt sie sichtbar und zeigt die Zeile „Ausgeblendet, solange nichts ansteht (show: …)“.
 - Solange die Eingabe über den Plus-Knopf offen ist, verschwindet die Karte nicht.
-- Fehlt ein Sensor, den die Option braucht (Integration älter als v0.3.11), bleibt die Karte sichtbar.
+- Fehlt ein Zählsensor, den die Option braucht (Integration älter als v0.3.11), bleibt die Karte sichtbar.
+
+#### `show_outgoing` – auch für versendete Pakete
+
+Ein [versendetes Paket](mail-import.md#versendete-pakete-einlieferungsbelege) zählt nicht in `sensor.pakete_unterwegs`. Mit `show: active` verschwindet die Karte deshalb, auch wenn dein eigenes Paket noch zum Empfänger unterwegs ist. Mit `show_outgoing: true` bleibt sie sichtbar, solange mindestens ein versendetes Paket weder zugestellt noch storniert ist („Abholbereit“ beim Empfänger zählt noch als unterwegs).
+
+```yaml
+type: custom:parcel-tracker-card
+show: active
+show_outgoing: true
+```
+
+- Standard ist `false`: Ohne die Option ändert sich nichts.
+- Die Option wirkt nur mit `show: active`. `today`, `today_possible` und `soon` zählen versendete Pakete weiter nicht.
+- `person` und `include_unassigned` wirken auch hier: Es zählen nur die versendeten Pakete, die die Karte zeigt.
+
+#### `soon` – erst kurz vor der Lieferung
+
+Mit `show: soon` (seit v0.3.70) hält eine Bestellung, die erst in zwei Wochen kommt, oder ein vorbestelltes Buch die Karte nicht mehr dauernd sichtbar. Du siehst die Karte, wenn mindestens eins davon zutrifft:
+
+- Ein Paket kann heute, morgen oder übermorgen kommen. Bei einer Lieferspanne zählt der erste Tag. Ein offenes Paket mit überschrittenem Termin zählt weiter.
+- Ein Paket ist unterwegs (auch im Zustelldepot oder mit Problem), und sein Liefertag ist nicht bekannt.
+- Ein Paket ist „In Zustellung“ oder „Abholbereit“, auch wenn ein späterer Termin dabeisteht.
+- Heute wurde etwas zugestellt.
+
+Nicht genug ist ein Paket, das nur bestellt oder angekündigt ist und keinen Liefertag hat. Auch ein Paket mit einem Liefertag in drei oder mehr Tagen zählt nicht, selbst wenn es schon unterwegs ist – außer es ist „In Zustellung“ oder „Abholbereit“. Beides erscheint auf der Karte, sobald sie aus einem anderen Grund sichtbar ist. Versendete und stornierte Pakete zählen nie, und `person`, `include_unassigned` und `gifts` wirken wie bei den anderen Werten.
+
+Ist der Sensor eines offenen Pakets nicht lesbar und zählt kein anderes Paket, bleibt die Karte sichtbar. Als nicht lesbar gilt auch ein Paketsensor, den du deaktiviert oder so umbenannt hast, dass seine Entität nicht mehr mit `sensor.paket_` beginnt. Filtert die Karte gerade nach `person` oder blendet sie Geschenke aus, zählt ein Paket ohne Sensor nicht mit. Ein Geschenk mit nicht lesbarem Sensor zählt nur mit `gifts: show`.
 
 ### `header` – die Kopfzeile
 
