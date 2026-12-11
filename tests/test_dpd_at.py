@@ -742,3 +742,148 @@ async def test_waits_never_exceed_their_cap(monkeypatch):
     with pytest.raises(RateLimited) as err:
         await carrier._fetch_at(NUMBER)
     assert err.value.retry_after == dpd._AT_PAUSE
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Paket im Pickup Paketshop zugestellt", ParcelStatus.AWAITING_PICKUP),
+        ("Paket in der DPD Pickup Station hinterlegt", ParcelStatus.AWAITING_PICKUP),
+        ("Zugestellt. Ihr DPD Pickup Team", ParcelStatus.DELIVERED),
+        ("Zugestellt. Ihr DPD-Pickup-Team", ParcelStatus.DELIVERED),
+        ("Paket im Pickup Paketshop durch Empfänger abgeholt", ParcelStatus.DELIVERED),
+        ("Paket an Empfänger zugestellt", ParcelStatus.DELIVERED),
+    ],
+)
+def test_delivered_name_and_shop_texts(text, expected):
+    assert _status(_entry("20261125121300", 5, "DELIVERED", text)) is expected
+
+
+def test_ready_with_a_two_digit_date_is_not_awaiting_pickup_yet():
+    text = "Paket kann am 12.12. im Paketshop abgeholt werden"
+    assert _status(_entry("20261125121300", 6, "SOMETHING_NEW", text)) is ParcelStatus.UNKNOWN
+
+
+def test_ready_until_a_weekday_is_awaiting_pickup():
+    text = "Paket kann bis Samstag im Pickup Paketshop abgeholt werden"
+    assert _status(_entry("20261125121300", 6, "SOMETHING_NEW", text)) is (
+        ParcelStatus.AWAITING_PICKUP
+    )
+
+
+def test_a_conditional_problem_text_is_no_problem():
+    text = "Falls die Zustellung nicht möglich sein sollte, kommt das Paket in den Paketshop"
+    assert _status(_entry("20261125121300", 4, "IN_DELIVERY", text)) is (
+        ParcelStatus.OUT_FOR_DELIVERY
+    )
+    assert _status(_entry("20261125121300", 4, "IN_DELIVERY", "Zustellung nicht möglich")) is (
+        ParcelStatus.EXCEPTION
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Ihr Paket wurde im DPD Pickup Paketshop zugestellt und kann dort ab sofort abgeholt"
+        " werden.",
+        "Im Pickup Paketshop zugestellt. Kann bis Samstag abgeholt werden",
+        "Paket im Pickup Paketshop zugestellt, noch nicht abgeholt",
+        "Paket im DPD Pickup Shop zugestellt",
+        "Paket im Parcelshop zugestellt",
+        "Paket im Paketautomat hinterlegt",
+        "Paket in der Abholbox hinterlegt",
+        "Zugestellt an Pickup Paketshop",
+        "Zugestellt: DPD Pickup Paketshop, Hauptstraße 5, Wien",
+        "Paket liegt im Paketshop zur Abholung bereit",
+        "Zustellung in den Paketshop",
+        "Paket kann ab sofort im Paketshop durch Empfänger abgeholt werden",
+        "Paket wurde im Paketshop nicht abgeholt",
+    ],
+)
+def test_delivered_name_with_any_shop_text_stays_open(text):
+    assert _status(_entry("20261125121300", 5, "DELIVERED", text)) is (
+        ParcelStatus.AWAITING_PICKUP
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("DELIVERED", "Annahme verweigert. Sollte dies ein Irrtum sein, kontaktieren Sie uns"),
+        ("DELIVERED", "Rücksendung an Absender. Falls Sie Fragen haben, wenden Sie sich an uns"),
+        ("DELIVERED", "Falls die Zustellung nicht möglich sein sollte, Paketshop"),
+        ("IN_DELIVERY", "Zustellung nicht möglich. Wenn Sie zu Hause sind, melden Sie sich"),
+        ("IN_DELIVERY", "Zustellung nicht möglich, Paket wird ggf. in den Paketshop gebracht"),
+        ("IN_DELIVERY", "Annahme verweigert. Paket wird evtl. retourniert"),
+        (None, "Lagerfrist abgelaufen. Falls Sie das Paket noch möchten, melden Sie sich"),
+        ("SOMETHING_NEW", "Rücksendung an Versender, wenn nicht abgeholt"),
+    ],
+)
+def test_a_problem_with_a_later_hint_stays_a_problem(name, text):
+    assert _status(_entry("20261125121300", 4, name, text)) is ParcelStatus.EXCEPTION
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Paket kann bis Samstag im Paketshop abgeholt werden, sobald es angekommen ist",
+        "Paket kann nach Eintreffen bis Samstag im Paketshop abgeholt werden",
+        "Paket kann übermorgen im Paketshop abgeholt werden",
+        "Paket kann in 2 Tagen im Paketshop abgeholt werden",
+    ],
+)
+def test_ready_later_is_not_awaiting_pickup_yet(text):
+    assert _status(_entry("20261125121300", 6, "SOMETHING_NEW", text)) is ParcelStatus.UNKNOWN
+
+
+def test_ready_until_a_deadline_with_einschliesslich():
+    text = "Paket kann bis spätestens Samstag im Pickup Paketshop abgeholt werden"
+    assert _status(_entry("20261125121300", 6, "SOMETHING_NEW", text)) is (
+        ParcelStatus.AWAITING_PICKUP
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Falls das Paket im Paketshop durch Empfänger abgeholt wurde, ignorieren Sie diese"
+        " Nachricht",
+        "Sobald das Paket im Paketshop durch Empfänger abgeholt ist, erhalten Sie eine Info",
+        "Paket im Paketshop. Bitte bis Samstag durch Empfänger abgeholt.",
+        "Zugestellt in Abholstelle",
+        "Zugestellt in Filiale",
+    ],
+)
+def test_delivered_name_with_a_conditional_pickup_stays_open(text):
+    assert _status(_entry("20261125121300", 5, "DELIVERED", text)) is (
+        ParcelStatus.AWAITING_PICKUP
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Wenn Sie nicht zu Hause waren, war die Zustellung nicht möglich",
+        "Neuer Versuch, wenn möglich - Zustellung nicht möglich",
+    ],
+)
+def test_a_problem_after_a_past_or_dashed_condition_is_a_problem(text):
+    assert _status(_entry("20261125121300", 4, "IN_DELIVERY", text)) is ParcelStatus.EXCEPTION
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Paket kann in zwei Tagen im Paketshop abgeholt werden", ParcelStatus.UNKNOWN),
+        ("Paket kann nächste Woche im Paketshop abgeholt werden", ParcelStatus.UNKNOWN),
+        ("Paket kann nach 14 Uhr im Paketshop abgeholt werden", ParcelStatus.UNKNOWN),
+        ("Paket kann am Mo., 14.12. im Paketshop abgeholt werden", ParcelStatus.UNKNOWN),
+        ("Paket kann bis zum Samstag im Paketshop abgeholt werden", ParcelStatus.AWAITING_PICKUP),
+        (
+            "Paket kann bis einschliesslich Samstag im Paketshop abgeholt werden",
+            ParcelStatus.AWAITING_PICKUP,
+        ),
+    ],
+)
+def test_ready_dates_and_deadlines(text, expected):
+    assert _status(_entry("20261125121300", 6, "SOMETHING_NEW", text)) is expected

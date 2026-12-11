@@ -101,13 +101,34 @@ _COLLECTED = re.compile(
 # "Paket kann (im Paketshop) durch Empfänger abgeholt werden": it waits there. Only for the
 # recipient or a shop/station, never a pickup at the sender, and never negated.
 _READY = re.compile(r"\bkann\b[^;!?]*\babgeholt\s+werden\b", re.I)
-# A text that names a Pickup shop or station (not the recipient: "an Empfänger zugestellt").
-_AT_SHOP_TEXT = re.compile(r"Paketshop|Pickup|Paketstation|Packstation|Abholstation", re.I)
+# "Zugestellt" with any word of a Pickup shop or station: the parcel waits there - rather
+# open than closed by mistake. Two exceptions: DPD's greeting ("Ihr DPD Pickup Team") is no
+# place, and a plain past pickup by the recipient ("… durch Empfänger abgeholt") closes it.
+_AT_SHOP_TEXT = re.compile(
+    r"Paketshop|Parcel\s*shop|Pickup|\bShop\b|Paketstation|Packstation|Abholstation|"
+    r"Paketautomat|Abholbox|Locker|Abholstelle|Abholpunkt|Filiale",
+    re.I,
+)
+_PICKUP_GREETING = re.compile(r"\b(?:Ihr\s+)?DPD[\s-]+Pickup[\s-]+Team\b", re.I)
+_PAST_PICKUP = re.compile(
+    r"\bdurch\s+(?:(?:den|die)\s+)?Empf(?:ä|ae|a)nger(?:in)?\s+abgeholt\b"
+    r"(?!\s+(?:werden|sein|wird))",
+    re.I,
+)
+_PICKUP_NOT_DONE = re.compile(
+    r"\b(?:nicht|nie|niemals|noch|kann|wird|werden|kein|keine|falls|wenn|sofern|sollte|"
+    r"sollten|sobald|bitte|muss|bis)\b",
+    re.I,
+)
 _READY_WHERE = re.compile(r"Empf(?:ä|ae|a)nger|Paketshop|Pickup|Paketstation|Station", re.I)
 _READY_NOT = re.compile(
     r"\b(?:nicht|nie|niemals|kein|keine|ohne|Versender|Absender|Fahrer|Kurier|alternativ|"
-    r"wenn|falls|gewünscht|ab(?!\s+sofort\b)|erst|morgen|voraussichtlich|am\s+\d|"
-    r"montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag)\b",
+    r"wenn|falls|sollte|sollten|gewünscht|ab(?!\s+sofort\b)|erst|morgen|übermorgen|"
+    r"voraussichtlich|am\s+\d+|sobald|nach\s+(?:Eintreffen|Ankunft|\d+\s*Uhr)|"
+    r"in\s+(?:\d+|einem|zwei|drei|vier|fünf)\s+(?:Tag|Tagen|Werktag|Werktagen)|"
+    r"nächste[nmr]?\s+Woche|am\s+(?:Mo|Di|Mi|Do|Fr|Sa|So)\b|"
+    r"(?<!bis\s)(?<!zum\s)(?<!einschließlich\s)(?<!einschliesslich\s)(?<!spätestens\s)"
+    r"(?:montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag))\b",
     re.I,
 )
 # A shop name that is the sender's drop-off or the driver's collection, not "waits for you".
@@ -137,6 +158,34 @@ def _collected_text(raw: str, text: str) -> bool:
     return not has_markup(raw) and bool(_COLLECTED.fullmatch(text.strip()))
 
 
+# "Falls die Zustellung nicht möglich sein sollte, …": a hint, not a failed delivery - only
+# where the condition comes first in the same sentence (no dash between) and the sentence is
+# not in the past ("wenn Sie nicht da waren, war die Zustellung nicht möglich" is one).
+_HINTED_PROBLEM = re.compile(
+    r"\b(?:falls|sofern|wenn|sollte|sollten)\b(?:(?!\b(?:war|waren|wurde|wurden)\b)[^.;!?–-])*"
+    r"(?:" + _PROBLEM_TEXT.pattern + ")",
+    re.I,
+)
+
+
+def _problem_text(text: str, delivered: bool) -> bool:
+    """The text names a problem. Under the name DELIVERED any problem words count (never
+    close on a contradiction); elsewhere not a mere hint ("falls … nicht möglich")."""
+    if not _PROBLEM_TEXT.search(text):
+        return False
+    if delivered:
+        return True
+    return bool(_PROBLEM_TEXT.search(_HINTED_PROBLEM.sub(" ", text)))
+
+
+def _shop_delivery_text(text: str) -> bool:
+    """A "delivered" scan whose text speaks of a Pickup shop or station, and not of the
+    recipient's (plain, past) pickup there: the parcel waits in the shop."""
+    if _PAST_PICKUP.search(text) and not _PICKUP_NOT_DONE.search(text):
+        return False
+    return bool(_AT_SHOP_TEXT.search(_PICKUP_GREETING.sub(" ", text)))
+
+
 def _ready_text(text: str) -> bool:
     """The text says the recipient can pick it up at a shop or station."""
     return bool(
@@ -152,14 +201,13 @@ def _entry_status(state: dict[str, Any]) -> ParcelStatus | None:
     if (
         any(word in name for word in _PROBLEM_NAMES)
         or _NOT_IN_NAME.search(name)
-        or _PROBLEM_TEXT.search(text)
+        or _problem_text(text, delivered=name == "DELIVERED")
     ):
         return ParcelStatus.EXCEPTION  # also against a known name ("in delivery", but failed)
     if name == "DELIVERED":
         # Known name, but a text that says otherwise wins: never close on a contradiction
-        # (a problem text was already handled above). Any shop word keeps it open - rather
-        # a parcel that stays "awaiting pickup" than one closed by mistake.
-        if _AT_SHOP_TEXT.search(text) and not _collected_text(raw, text):
+        # (a problem text was already handled above).
+        if _shop_delivery_text(text):
             return ParcelStatus.AWAITING_PICKUP  # "im Pickup Paketshop zugestellt"
         return ParcelStatus.DELIVERED
     if name in _STATUS:
