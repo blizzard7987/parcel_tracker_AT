@@ -495,7 +495,6 @@ async def test_diagnostics_carriers_budget_and_17track(hass, hass_storage, freez
     entry = await _setup(hass, hass_storage, freezer)
     result = await async_get_config_entry_diagnostics(hass, entry)
     carriers = dict(result["carriers"])
-    assert set(carriers.pop("dpd_at_probe")) >= {"honest_ok", "honest_refused", "fallback_ok"}
     assert carriers == {
         "active": ["dhl", "dpd", "hermes", "hes", "gls", "post_at", "fedex", "ups"],
         "credentials": {"dhl": True, "ups": True, "track17": True, "mail": True},
